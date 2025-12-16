@@ -16,8 +16,7 @@ number of samples corectly classified). You need to implement the `fit`,
 the test we implemented. You can run the tests by calling at the root of the
 repo `pytest test_sklearn_questions.py`. Note that to be fully valid, a
 scikit-learn estimator needs to check that the input given to `fit` and
-`predict` are correct using the `validate_data, check_is_fitted` functions
-imported in this file.
+`predict` are correct using the `check_*` functions imported in the file.
 You can find more information on how they should be used in the following doc:
 https://scikit-learn.org/stable/developers/develop.html#rolling-your-own-estimator.
 Make sure to use them to pass `test_nearest_neighbor_check_estimator`.
@@ -58,6 +57,7 @@ from sklearn.model_selection import BaseCrossValidator
 
 from sklearn.utils.validation import check_is_fitted
 from sklearn.utils.validation import validate_data
+from sklearn.utils.multiclass import check_classification_targets
 from sklearn.metrics.pairwise import pairwise_distances
 
 
@@ -70,7 +70,7 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
     def fit(self, X, y):
         """Fitting function.
 
-        Parameters
+         Parameters
         ----------
         X : ndarray, shape (n_samples, n_features)
             Data to train the model.
@@ -78,10 +78,15 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
             Labels associated with the training data.
 
         Returns
-        -------
+        ----------
         self : instance of KNearestNeighbors
             The current instance of the classifier
         """
+        X, y = validate_data(self, X, y)
+        check_classification_targets(y)
+        self.classes_ = np.unique(y)
+        self.X_ = X
+        self.y_ = y
         return self
 
     def predict(self, X):
@@ -93,12 +98,21 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
             Data to predict on.
 
         Returns
-        -------
+        ----------
         y : ndarray, shape (n_test_samples,)
             Predicted class labels for each test data sample.
         """
-        y_pred = np.zeros(X.shape[0])
-        return y_pred
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False)
+        y_pred = []
+        for i in range(X.shape[0]):
+            dist = pairwise_distances(X[i].reshape(1, -1), self.X_)
+            dist = np.argsort(dist)
+            neighbors = self.y_[dist[0][:self.n_neighbors]]
+            y_pred.append(
+                max(set(neighbors.tolist()),
+                    key=neighbors.tolist().count))
+        return np.array(y_pred)
 
     def score(self, X, y):
         """Calculate the score of the prediction.
@@ -115,7 +129,9 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         score : float
             Accuracy of the model computed for the (X, y) pairs.
         """
-        return 0.
+        y_pred = self.predict(X)
+        score = np.mean(y_pred == y)
+        return score
 
 
 class MonthlySplit(BaseCrossValidator):
@@ -155,7 +171,12 @@ class MonthlySplit(BaseCrossValidator):
         n_splits : int
             The number of splits.
         """
-        return 0
+        X = X.reset_index()
+        if not isinstance(X[self.time_col][0], pd.Timestamp):
+            raise ValueError(
+                "The column passed to time_col should be of type datetime.")
+        n_splits = X[self.time_col].dt.to_period('M').nunique()-1
+        return n_splits
 
     def split(self, X, y, groups=None):
         """Generate indices to split data into training and test set.
@@ -177,12 +198,21 @@ class MonthlySplit(BaseCrossValidator):
         idx_test : ndarray
             The testing set indices for that split.
         """
-
-        n_samples = X.shape[0]
+        X = X.reset_index()
         n_splits = self.get_n_splits(X, y, groups)
+        date_col = X[self.time_col]
+        X_msplit = X.resample("M", on=self.time_col).count().sort_index().index
+        y_msplit = X_msplit.map(lambda x: (x.year, x.month))
+
         for i in range(n_splits):
-            idx_train = range(n_samples)
-            idx_test = range(n_samples)
-            yield (
-                idx_train, idx_test
-            )
+
+            idx_train = X[
+                (date_col.dt.month == y_msplit[i][1]) &
+                (date_col.dt.year == y_msplit[i][0])
+            ].index.to_numpy()
+            idx_test = X[
+                (date_col.dt.month == y_msplit[i+1][1]) &
+                (date_col.dt.year == y_msplit[i+1][0])
+            ].index.to_numpy()
+
+            yield (idx_train, idx_test)
